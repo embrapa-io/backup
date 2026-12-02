@@ -72,8 +72,13 @@ sleep 3
 echo "  $($D ps -a --format '{{.Names}}' | wc -l | tr -d ' ') contêineres, $($D volume ls -q | wc -l | tr -d ' ') volumes"
 
 echo "== Backup"
+STATE_BEFORE=$($D ps -a --format '{{.Names}}={{.State}}' | sort | tr '\n' ' ')
 $C sh /cluster.sh > "$TMP/backup.log" 2>&1
 check "cluster.sh termina com código 0" "$?" "0"
+# Contêiner parado continua parado e contêiner em execução continua em execução (sem reinício).
+check "estado dos contêineres não mudou" "$($D ps -a --format '{{.Names}}={{.State}}' | sort | tr '\n' ' ')" "$STATE_BEFORE"
+check "nenhum contêiner foi reiniciado" "$($D inspect --format '{{.RestartCount}}' app1 db1 anon1 | tr '\n' ' ')" "0 0 0 "
+echo "  estados: $STATE_BEFORE"
 grep -E '^(Result|ERROR|WARNING)' "$TMP/backup.log" | sed 's/^/  /'
 $C sh -c 'cat /out/journal.log 2>/dev/null' | sed 's/^/  /'
 ARCHIVE=$($C sh -c 'ls /var/opt/embrapa.io/backup/io_cluster_*.tar.gz 2>/dev/null | tail -1')
