@@ -8,6 +8,9 @@ type docker > /dev/null 2>&1 || { echo >&2 "Command 'docker' has not found! Abor
 
 set -e
 
+# Pasta deste repositório, resolvida antes de qualquer 'cd' (usada no envio ao S3, no fim).
+SELF_DIR=$(cd "$(dirname "$0")" && pwd)
+
 # Backups contêm segredos (dumps de DB, .env, configs) — não podem ficar
 # world-readable. Restringe a permissão dos arquivos/pastas criados a seguir.
 umask 077
@@ -125,6 +128,15 @@ tar -czvf $BKP_PATH/$BKP_FOLDER.tar.gz -C $BKP_PATH $BKP_FOLDER
 rm -rf $BKP_PATH/$BKP_FOLDER
 
 echo "All done! Backup file at: $BKP_PATH/$BKP_FOLDER.tar.gz"
+
+# Cópia para fora do servidor: destinos no .env deste repositório (sem ele, nada é enviado).
+# A falha do envio não desfaz o backup local; o resultado vai para o journal (etiqueta 'io-backup').
+if [ -r "$SELF_DIR/lib/s3.sh" ]; then
+  . "$SELF_DIR/lib/s3.sh"
+  s3_copy "$BKP_PATH/$BKP_FOLDER.tar.gz" || true
+else
+  echo "S3 copy: '$SELF_DIR/lib/s3.sh' not found, skipping."
+fi
 
 echo "Clean up unused images..."
 

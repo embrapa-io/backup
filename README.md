@@ -1,2 +1,102 @@
 # backup
-Backup scripts to embrapa.io
+
+Scripts de backup dos servidores do Embrapa I/O. Cada script gera um arquivo
+`io_<serviço>_AAAA-MM-DD_HH-MM-SS.tar.gz` em `/var/opt/embrapa.io/backup`, com retenção local de 7 dias mais 4
+domingos.
+
+| Script | Servidor |
+| --- | --- |
+| `core.sh` | servidor central |
+| `gitlab.sh` | GitLab |
+| `matomo.sh` | Matomo |
+| `sentry.sh` | Sentry |
+| `cluster.sh` | clusters de aplicações (cópia de cortesia) |
+
+## Cópia para fora do servidor (S3)
+
+`core.sh`, `gitlab.sh`, `matomo.sh` e `sentry.sh` enviam o arquivo do dia aos destinos S3 do `.env` deste repositório,
+pelo `lib/s3.sh`. Sem o `.env`, fazem só o backup local. O `cluster.sh` ainda não envia.
+
+- **Quem envia:** o próprio script, com o `rclone` do sistema. Não há contêiner.
+- **Onde fica:** `<bucket>/<classe>/<servidor>/<arquivo>`.
+- **Classe:** o primeiro backup do ano vai para `yearly`, o primeiro do mês para `monthly`, o primeiro da semana ISO
+  para `weekly` e os demais para `daily`. Cada arquivo sobe uma vez só.
+- **Quem apaga:** o próprio S3, pela regra de expiração de cada classe. O script nunca apaga, e a chave do servidor
+  não tem essa permissão.
+- **Falha no envio:** não desfaz o backup local. Cada destino grava uma linha no journal, etiqueta `io-backup`:
+  `s3 copy OK on <host>: ...` ou `s3 copy FAILED on <host>: ...`.
+
+### Retenção no bucket
+
+| Classe | Fica visível | Some do disco |
+| --- | --- | --- |
+| `daily` | 7 dias | em 14 dias (a trava do bucket) |
+| `weekly` | 35 dias | em 65 dias |
+| `monthly` | 100 dias | em 130 dias |
+| `yearly` | 740 dias | em 770 dias |
+
+A diferença entre as duas colunas é o prazo das versões antigas: um arquivo expirado ou sobrescrito ainda pode ser
+recuperado nesse intervalo.
+
+### 1. Em cada S3, uma vez (administrador)
+
+Com o `mc` apontado para o servidor (apelido `silo`):
+
+```sh
+mc mb --with-lock --with-versioning silo/platform
+mc retention set --default governance 14d silo/platform
+mc ilm rule add --prefix "daily/"   --expire-days 7   --noncurrent-expire-days 7  silo/platform
+mc ilm rule add --prefix "weekly/"  --expire-days 35  --noncurrent-expire-days 30 silo/platform
+mc ilm rule add --prefix "monthly/" --expire-days 100 --noncurrent-expire-days 30 silo/platform
+mc ilm rule add --prefix "yearly/"  --expire-days 740 --noncurrent-expire-days 30 silo/platform
+mc ilm rule add --expire-delete-marker silo/platform
+```
+
+O bucket é próprio (`platform`), separado do bucket das aplicações, porque o serviço de inicialização do Silo regrava
+as regras de expiração do bucket dele.
+
+### 2. Em cada S3, uma chave por servidor
+
+A política de `s3/policy.json` deixa o servidor listar, ler e gravar só no próprio prefixo. Não apaga, não mexe na
+trava e não enxerga os outros servidores. Troque `BUCKET` e `SERVER` e crie a política e o usuário:
+
+```sh
+sed -e 's/BUCKET/platform/g' -e 's/SERVER/gitlab/g' s3/policy.json > /tmp/platform-gitlab.json
+mc admin policy create silo platform-gitlab /tmp/platform-gitlab.json
+mc admin user add silo            # pede a chave e o segredo, sem deixá-los no histórico
+mc admin policy attach silo platform-gitlab --user <chave>
+```
+
+### 3. Em cada servidor
+
+```sh
+apt install rclone
+cd /root/embrapa.io/backup && git pull
+cp .env.example .env && chmod 600 .env    # preencher S3_SERVER e as chaves dos dois destinos
+```
+
+O script recusa um `.env` que não seja do próprio usuário ou que outros possam ler. Para conferir sem esperar o
+agendamento, rode o script do servidor e veja a linha `s3 copy OK` de cada destino:
+
+```sh
+sh gitlab.sh
+journalctl -t io-backup --since today
+```
+
+### Restaurar
+
+Com uma chave que leia o prefixo (a do próprio servidor serve):
+
+```sh
+rclone lsf  remoto:platform/daily/gitlab/
+rclone copy remoto:platform/daily/gitlab/io_gitlab_AAAA-MM-DD_HH-MM-SS.tar.gz /var/opt/embrapa.io/backup/
+```
+
+## Testes
+
+Rodam em Docker e não tocam em nada além do que criam.
+
+```sh
+./test/test-s3.sh 22.04      # envio ao S3, com o rclone do Ubuntu 22.04 (ou 24.04)
+./test/test-cluster.sh       # backup e restauração do cluster.sh
+```
