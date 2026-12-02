@@ -104,6 +104,19 @@ if [ "$DOCKER_BACKUP_RC" -ne 0 ]; then
   echo >&2 "WARNING: 'docker-backup' saiu com código $DOCKER_BACKUP_RC — o backup pode estar incompleto!"
 fi
 
+# Backup vazio não é backup: se o 'docker-backup' não gravou nenhum arquivo
+# (binário incompatível com a versão do Docker, daemon fora do ar etc.), aborta
+# com erro em vez de empacotar um .tar.gz de poucos bytes. As linhas com a
+# etiqueta 'io-backup' vão para o journal, de onde o Grafana as lê para alertar.
+BKP_ITEMS=$(find "$BKP_PATH/$BKP_FOLDER/$HOSTNAME" -type f | wc -l)
+
+if [ "$BKP_ITEMS" -eq 0 ]; then
+  MSG="cluster backup FAILED on $HOSTNAME: 'docker-backup' não gerou nenhum arquivo (código $DOCKER_BACKUP_RC)"
+  echo >&2 "ERROR: $MSG"
+  logger -t io-backup -p user.err "$MSG" 2>/dev/null || true
+  exit 1
+fi
+
 echo "Compressing backup folder..."
 
 cd /tmp
@@ -113,6 +126,14 @@ tar -czvf $BKP_PATH/$BKP_FOLDER.tar.gz -C $BKP_PATH $BKP_FOLDER
 rm -rf $BKP_PATH/$BKP_FOLDER
 
 echo "All done! Backup file at: $BKP_PATH/$BKP_FOLDER.tar.gz"
+
+BKP_SIZE=$(stat -c %s "$BKP_PATH/$BKP_FOLDER.tar.gz" 2>/dev/null || echo 0)
+
+if [ "$DOCKER_BACKUP_RC" -ne 0 ]; then
+  logger -t io-backup -p user.warning "cluster backup INCOMPLETE on $HOSTNAME: $BKP_ITEMS arquivos, $BKP_SIZE bytes, 'docker-backup' saiu com código $DOCKER_BACKUP_RC" 2>/dev/null || true
+else
+  logger -t io-backup "cluster backup OK on $HOSTNAME: $BKP_ITEMS arquivos, $BKP_SIZE bytes" 2>/dev/null || true
+fi
 
 echo "Clean up unused images..."
 
