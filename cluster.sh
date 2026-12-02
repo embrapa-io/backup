@@ -20,6 +20,11 @@ mkdir -p $BKP_PATH
 
 [ ! -d $BKP_PATH ] && echo "$BKP_PATH does not exist." && exit 1
 
+# Arquivos e pastas gerados antes do umask acima podem ter ficado legíveis por
+# qualquer usuário do servidor. Restringe a permissão dos que já existem.
+find "$BKP_PATH" -maxdepth 1 -name 'io_cluster_*' -type f ! -perm 600 -exec chmod 600 {} + 2>/dev/null || true
+find "$BKP_PATH" -maxdepth 1 -name 'io_cluster_*' -type d ! -perm 700 -exec chmod 700 {} + 2>/dev/null || true
+
 BKP_FOLDER="io_cluster_$(date +%Y-%m-%d_%H-%M-%S)"
 
 # Se o script falhar antes de compactar, remove a pasta de trabalho parcial
