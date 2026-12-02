@@ -1,12 +1,21 @@
 #!/bin/sh
 
+# Cópia diária de cortesia de um cluster de aplicações do Embrapa I/O.
+#
+# O que faz: grava a configuração de todos os contêineres, volumes e redes do Docker e um .tar de cada volume,
+#            tudo num único arquivo io_cluster_AAAA-MM-DD_HH-MM-SS.tar.gz em /var/opt/embrapa.io/backup.
+# O que NÃO faz: não para contêineres nem faz dump de banco. Banco de dados copiado em uso pode não abrir na
+#            restauração. O backup consistente de cada aplicação é o dela (serviço 'backup' do stack, Backup S3).
+#            Também não copia pastas montadas diretamente do servidor (bind mounts): só as lista no manifesto.
+#
+# Usa só o Docker e o tar do sistema (funciona com qualquer versão do Docker).
+# Como restaurar um volume: veja o LEIAME.txt dentro do arquivo gerado.
+
 HOSTNAME=$(hostname)
 
 echo "Starting embrapa.io backup process to $HOSTNAME..."
 
 type docker > /dev/null 2>&1 || { echo >&2 "Command 'docker' has not found! Aborting."; exit 1; }
-
-type docker-backup > /dev/null 2>&1 || { echo >&2 "Command 'docker-backup' has not found! See: https://github.com/muesli/docker-backup. Aborting."; exit 1; }
 
 set -e
 
@@ -27,10 +36,23 @@ find "$BKP_PATH" -maxdepth 1 -name 'io_cluster_*' -type d ! -perm 700 -exec chmo
 
 BKP_FOLDER="io_cluster_$(date +%Y-%m-%d_%H-%M-%S)"
 
+# Registra o resultado no journal (etiqueta 'io-backup'), de onde o Grafana lê para alertar.
+report () {
+  logger -t io-backup -p "$1" "$2" 2>/dev/null || true
+}
+
 # Se o script falhar antes de compactar, remove a pasta de trabalho parcial
 # (evita acúmulo de diretórios órfãos io_cluster_* quando o backup aborta).
 # Guarda contra BKP_FOLDER vazio para nunca apagar o BKP_PATH inteiro.
 trap '[ -n "$BKP_FOLDER" ] && rm -rf "$BKP_PATH/$BKP_FOLDER"' EXIT
+
+# O Docker precisa responder: sem ele não há o que copiar, e isso é erro, não backup vazio.
+if ! docker info > /dev/null 2>&1; then
+  MSG="cluster backup FAILED on $HOSTNAME: o Docker não respondeu"
+  echo >&2 "ERROR: $MSG"
+  report user.err "$MSG"
+  exit 1
+fi
 
 echo "Cleaning up old backups (keeping last 7 days + last 4 Sundays)..."
 
@@ -85,35 +107,127 @@ done
 
 echo "Creating backup folder: '$BKP_FOLDER'..."
 
-mkdir -p $BKP_PATH/$BKP_FOLDER/$HOSTNAME
+WORK="$BKP_PATH/$BKP_FOLDER/$HOSTNAME"
 
+mkdir -p "$WORK/volumes"
+
+# A partir daqui uma falha isolada não aborta: cada volume tem seu resultado no manifesto.
 set +e
 
-echo "Starting Docker backup process with 'docker-backup' to all containers..."
+echo "Saving the configuration of containers, volumes and networks..."
 
-cd $BKP_PATH/$BKP_FOLDER/$HOSTNAME
+CONTAINERS=$(docker ps -aq)
+VOLUMES=$(docker volume ls -q)
+NETWORKS=$(docker network ls -q)
 
-docker-backup backup --all --stopped --tar --verbose
-DOCKER_BACKUP_RC=$?
+# shellcheck disable=SC2086
+[ -n "$CONTAINERS" ] && docker inspect $CONTAINERS > "$WORK/containers.json" 2> /dev/null
+# shellcheck disable=SC2086
+[ -n "$VOLUMES" ] && docker volume inspect $VOLUMES > "$WORK/volumes.json" 2> /dev/null
+# shellcheck disable=SC2086
+[ -n "$NETWORKS" ] && docker network inspect $NETWORKS > "$WORK/networks.json" 2> /dev/null
+
+N_CONTAINERS=$(echo "$CONTAINERS" | grep -c .)
+
+# Pastas do servidor montadas direto em contêineres (bind mounts): só a lista, sem cópia.
+if [ -n "$CONTAINERS" ]; then
+  # shellcheck disable=SC2086
+  docker inspect --format '{{$n := .Name}}{{range .Mounts}}{{if eq .Type "bind"}}{{$n}}|{{.Source}}|{{.Destination}}{{println}}{{end}}{{end}}' $CONTAINERS 2> /dev/null \
+    | grep . | sort -u > "$WORK/bind-mounts.txt"
+fi
+
+MANIFEST="$WORK/manifest.txt"
+
+echo "# volume|origem dos dados|bytes do .tar|resultado" > "$MANIFEST"
+
+V_OK=0
+V_CHANGED=0
+V_SKIPPED=0
+V_FAILED=0
+
+echo "Copying volumes..."
+
+for VOLUME in $VOLUMES; do
+  INFO=$(docker volume inspect --format '{{.Driver}}|{{.Mountpoint}}|{{with .Options}}{{index . "type"}}{{end}}|{{with .Options}}{{index . "device"}}{{end}}' "$VOLUME" 2> /dev/null)
+
+  DRIVER=$(echo "$INFO" | cut -d'|' -f1)
+  MOUNTPOINT=$(echo "$INFO" | cut -d'|' -f2)
+  VTYPE=$(echo "$INFO" | cut -d'|' -f3)
+  DEVICE=$(echo "$INFO" | cut -d'|' -f4)
+
+  # Volume da plataforma em disco local: 'type=none' com 'device' apontando a pasta real dos dados.
+  # Nos demais casos (volume comum do Docker, NFS em uso), os dados estão no ponto de montagem do volume.
+  SRC="$MOUNTPOINT"
+  if [ "$VTYPE" = "none" ] && [ -n "$DEVICE" ] && [ -d "$DEVICE" ]; then
+    SRC="$DEVICE"
+  fi
+
+  if [ "$DRIVER" != "local" ] || [ -z "$SRC" ] || [ ! -d "$SRC" ]; then
+    echo "$VOLUME|$SRC|0|ignorado (driver '$DRIVER' ou pasta inexistente)" >> "$MANIFEST"
+    V_SKIPPED=$((V_SKIPPED + 1))
+    continue
+  fi
+
+  # Volume em NFS que não está montado no momento: a pasta local está vazia e os dados ficam no servidor NFS.
+  if [ "$VTYPE" = "nfs" ] && ! mountpoint -q "$SRC" 2> /dev/null; then
+    echo "$VOLUME|$SRC|0|ignorado (NFS não montado; os dados estão no servidor NFS)" >> "$MANIFEST"
+    V_SKIPPED=$((V_SKIPPED + 1))
+    continue
+  fi
+
+  # O tar do sistema tolera arquivo que muda ou some durante a leitura (banco em uso): sai com código 1 e segue.
+  tar --numeric-owner --sparse --warning=no-file-changed --warning=no-file-removed --ignore-failed-read \
+      -cf "$WORK/volumes/$VOLUME.tar" -C "$SRC" . 2> "$WORK/volumes/$VOLUME.err"
+  RC=$?
+
+  SIZE=$(stat -c %s "$WORK/volumes/$VOLUME.tar" 2> /dev/null || echo 0)
+
+  if [ "$RC" -eq 0 ]; then
+    echo "$VOLUME|$SRC|$SIZE|ok" >> "$MANIFEST"
+    V_OK=$((V_OK + 1))
+    rm -f "$WORK/volumes/$VOLUME.err"
+  elif [ "$RC" -eq 1 ]; then
+    echo "$VOLUME|$SRC|$SIZE|copiado com arquivos alterados durante a leitura" >> "$MANIFEST"
+    V_CHANGED=$((V_CHANGED + 1))
+    rm -f "$WORK/volumes/$VOLUME.err"
+  else
+    echo "$VOLUME|$SRC|$SIZE|FALHOU (tar saiu com código $RC; veja volumes/$VOLUME.err)" >> "$MANIFEST"
+    echo >&2 "WARNING: falha ao copiar o volume '$VOLUME' (tar saiu com código $RC)."
+    V_FAILED=$((V_FAILED + 1))
+  fi
+done
+
+cat > "$WORK/LEIAME.txt" << EOF
+Cópia de cortesia do cluster $HOSTNAME, gerada em $(date '+%Y-%m-%d %H:%M %Z').
+
+Conteúdo:
+  containers.json   configuração de todos os contêineres (docker inspect)
+  volumes.json      definição de todos os volumes (driver, opções, pasta dos dados)
+  networks.json     definição das redes
+  bind-mounts.txt   pastas do servidor montadas direto em contêineres (NÃO copiadas)
+  manifest.txt      um volume por linha: origem dos dados, tamanho e resultado
+  volumes/NOME.tar  os arquivos de cada volume
+
+Atenção: os volumes foram copiados com os contêineres em execução. Arquivos comuns voltam íntegros; banco de
+dados copiado em uso pode precisar de recuperação ao subir, ou não abrir. Sempre que houver, prefira o backup
+da própria aplicação (serviço 'backup' do stack ou Backup S3).
+
+Para restaurar um volume:
+  1. Pare os contêineres que usam o volume.
+  2. Descubra a pasta dos dados em volumes.json: o campo Options.device, quando existir; senão, o Mountpoint.
+     Se o volume não existir mais, recrie-o pelo deploy da plataforma (ou com 'docker volume create').
+  3. Esvazie a pasta e extraia, como root:
+       tar --numeric-owner -xpf volumes/NOME.tar -C /pasta/dos/dados
+  4. Suba os contêineres de novo.
+EOF
 
 set -e
 
-# Avisa (sem abortar) se o docker-backup falhou — evita empacotar um .tar.gz
-# "válido" porém incompleto sem ninguém perceber.
-if [ "$DOCKER_BACKUP_RC" -ne 0 ]; then
-  echo >&2 "WARNING: 'docker-backup' saiu com código $DOCKER_BACKUP_RC — o backup pode estar incompleto!"
-fi
-
-# Backup vazio não é backup: se o 'docker-backup' não gravou nenhum arquivo
-# (binário incompatível com a versão do Docker, daemon fora do ar etc.), aborta
-# com erro em vez de empacotar um .tar.gz de poucos bytes. As linhas com a
-# etiqueta 'io-backup' vão para o journal, de onde o Grafana as lê para alertar.
-BKP_ITEMS=$(find "$BKP_PATH/$BKP_FOLDER/$HOSTNAME" -type f | wc -l)
-
-if [ "$BKP_ITEMS" -eq 0 ]; then
-  MSG="cluster backup FAILED on $HOSTNAME: 'docker-backup' não gerou nenhum arquivo (código $DOCKER_BACKUP_RC)"
+# Backup vazio não é backup: se não há contêiner nem volume copiado, algo está errado com o Docker.
+if [ "$N_CONTAINERS" -eq 0 ] && [ $((V_OK + V_CHANGED)) -eq 0 ]; then
+  MSG="cluster backup FAILED on $HOSTNAME: nenhum contêiner nem volume encontrado"
   echo >&2 "ERROR: $MSG"
-  logger -t io-backup -p user.err "$MSG" 2>/dev/null || true
+  report user.err "$MSG"
   exit 1
 fi
 
@@ -121,7 +235,7 @@ echo "Compressing backup folder..."
 
 cd /tmp
 
-tar -czvf $BKP_PATH/$BKP_FOLDER.tar.gz -C $BKP_PATH $BKP_FOLDER
+tar -czf $BKP_PATH/$BKP_FOLDER.tar.gz -C $BKP_PATH $BKP_FOLDER
 
 rm -rf $BKP_PATH/$BKP_FOLDER
 
@@ -129,10 +243,14 @@ echo "All done! Backup file at: $BKP_PATH/$BKP_FOLDER.tar.gz"
 
 BKP_SIZE=$(stat -c %s "$BKP_PATH/$BKP_FOLDER.tar.gz" 2>/dev/null || echo 0)
 
-if [ "$DOCKER_BACKUP_RC" -ne 0 ]; then
-  logger -t io-backup -p user.warning "cluster backup INCOMPLETE on $HOSTNAME: $BKP_ITEMS arquivos, $BKP_SIZE bytes, 'docker-backup' saiu com código $DOCKER_BACKUP_RC" 2>/dev/null || true
+SUMMARY="$N_CONTAINERS contêineres, volumes: $V_OK ok, $V_CHANGED alterados durante a cópia, $V_SKIPPED ignorados, $V_FAILED com falha; $BKP_SIZE bytes"
+
+echo "Result: $SUMMARY"
+
+if [ "$V_FAILED" -gt 0 ]; then
+  report user.warning "cluster backup INCOMPLETE on $HOSTNAME: $SUMMARY"
 else
-  logger -t io-backup "cluster backup OK on $HOSTNAME: $BKP_ITEMS arquivos, $BKP_SIZE bytes" 2>/dev/null || true
+  report user.info "cluster backup OK on $HOSTNAME: $SUMMARY"
 fi
 
 echo "Clean up unused images..."
