@@ -2,8 +2,12 @@
 
 # Cópia diária de cortesia de um cluster de aplicações do Embrapa I/O.
 #
-# O que faz: grava a configuração de todos os contêineres, volumes e redes do Docker e um .tar de cada volume,
-#            tudo num único arquivo io_cluster_AAAA-MM-DD_HH-MM-SS.tar.gz em /var/opt/embrapa.io/backup.
+# O que faz: grava a configuração dos contêineres das builds da plataforma e um .tar de cada volume delas, tudo num
+#            único arquivo io_cluster_AAAA-MM-DD_HH-MM-SS.tar.gz em /var/opt/embrapa.io/backup.
+# O que entra: só as builds, reconhecidas pelo nome 'projeto_app_estágio' (estágio: alpha, beta ou release) no
+#            projeto do Compose, no nome do contêiner ou no nome do volume. Painéis e serviços do próprio cluster
+#            (Portainer, Arcane, terminal, agentes) ficam de fora e são listados no manifesto.
+#            Para copiar tudo, rode com BACKUP_ALL=1.
 # O que NÃO faz: não para contêineres nem faz dump de banco. Banco de dados copiado em uso pode não abrir na
 #            restauração. O backup consistente de cada aplicação é o dela (serviço 'backup' do stack, Backup S3).
 #            Também não copia pastas montadas diretamente do servidor (bind mounts): só as lista no manifesto.
@@ -24,6 +28,9 @@ set -e
 umask 077
 
 BKP_PATH="/var/opt/embrapa.io/backup"
+
+# Nome de uma build da plataforma: projeto_app_estágio.
+BUILD_PATTERN='^[a-z0-9-]+_[a-z0-9-]+_(alpha|beta|release)'
 
 mkdir -p $BKP_PATH
 
@@ -116,9 +123,45 @@ set +e
 
 echo "Saving the configuration of containers, volumes and networks..."
 
-CONTAINERS=$(docker ps -aq)
-VOLUMES=$(docker volume ls -q)
+ALL_VOLUMES=$(docker volume ls -q)
 NETWORKS=$(docker network ls -q)
+
+# Contêineres das builds: o projeto do Compose (ou, na falta dele, o nome do contêiner) segue o padrão.
+docker ps -a --format '{{.ID}}|{{.Label "com.docker.compose.project"}}|{{.Names}}' > "$WORK/.containers" 2> /dev/null
+
+if [ "$BACKUP_ALL" = "1" ]; then
+  CONTAINERS=$(cut -d'|' -f1 "$WORK/.containers")
+else
+  CONTAINERS=$(awk -F'|' -v p="$BUILD_PATTERN" '$2 ~ (p "$") || $3 ~ (p "[-_]") { print $1 }' "$WORK/.containers")
+  awk -F'|' -v p="$BUILD_PATTERN" '!($2 ~ (p "$") || $3 ~ (p "[-_]")) { print $3 }' "$WORK/.containers" | sort > "$WORK/excluded-containers.txt"
+fi
+
+rm -f "$WORK/.containers"
+
+N_CONTAINERS=$(echo "$CONTAINERS" | grep -c .)
+N_EXCLUDED=0
+[ -f "$WORK/excluded-containers.txt" ] && N_EXCLUDED=$(grep -c . "$WORK/excluded-containers.txt")
+
+# Volumes das builds: os montados pelos contêineres acima (inclusive anônimos) e os que têm nome no padrão,
+# mesmo sem contêiner (build removida ou parada com 'down').
+: > "$WORK/.volumes-in-use"
+if [ -n "$CONTAINERS" ]; then
+  # shellcheck disable=SC2086
+  docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{println}}{{end}}{{end}}' $CONTAINERS 2> /dev/null \
+    | grep . | sort -u > "$WORK/.volumes-in-use"
+fi
+
+VOLUMES=""
+EXCLUDED_VOLUMES=""
+for VOLUME in $ALL_VOLUMES; do
+  if [ "$BACKUP_ALL" = "1" ] || echo "$VOLUME" | grep -Eq "${BUILD_PATTERN}_" || grep -qxF "$VOLUME" "$WORK/.volumes-in-use"; then
+    VOLUMES="$VOLUMES $VOLUME"
+  else
+    EXCLUDED_VOLUMES="$EXCLUDED_VOLUMES $VOLUME"
+  fi
+done
+
+rm -f "$WORK/.volumes-in-use"
 
 # shellcheck disable=SC2086
 [ -n "$CONTAINERS" ] && docker inspect $CONTAINERS > "$WORK/containers.json" 2> /dev/null
@@ -126,8 +169,6 @@ NETWORKS=$(docker network ls -q)
 [ -n "$VOLUMES" ] && docker volume inspect $VOLUMES > "$WORK/volumes.json" 2> /dev/null
 # shellcheck disable=SC2086
 [ -n "$NETWORKS" ] && docker network inspect $NETWORKS > "$WORK/networks.json" 2> /dev/null
-
-N_CONTAINERS=$(echo "$CONTAINERS" | grep -c .)
 
 # Pastas do servidor montadas direto em contêineres (bind mounts): só a lista, sem cópia.
 if [ -n "$CONTAINERS" ]; then
@@ -144,6 +185,12 @@ V_OK=0
 V_CHANGED=0
 V_SKIPPED=0
 V_FAILED=0
+V_EXCLUDED=0
+
+for VOLUME in $EXCLUDED_VOLUMES; do
+  echo "$VOLUME||0|fora do backup (não é de build da plataforma)" >> "$MANIFEST"
+  V_EXCLUDED=$((V_EXCLUDED + 1))
+done
 
 echo "Copying volumes..."
 
@@ -200,13 +247,16 @@ done
 cat > "$WORK/LEIAME.txt" << EOF
 Cópia de cortesia do cluster $HOSTNAME, gerada em $(date '+%Y-%m-%d %H:%M %Z').
 
+Entram só as builds da plataforma (nome 'projeto_app_estágio'). Painéis e serviços do próprio cluster ficam de fora.
+
 Conteúdo:
-  containers.json   configuração de todos os contêineres (docker inspect)
-  volumes.json      definição de todos os volumes (driver, opções, pasta dos dados)
-  networks.json     definição das redes
-  bind-mounts.txt   pastas do servidor montadas direto em contêineres (NÃO copiadas)
-  manifest.txt      um volume por linha: origem dos dados, tamanho e resultado
-  volumes/NOME.tar  os arquivos de cada volume
+  containers.json          configuração dos contêineres das builds (docker inspect)
+  volumes.json             definição dos volumes copiados (driver, opções, pasta dos dados)
+  networks.json            definição das redes
+  bind-mounts.txt          pastas do servidor montadas direto nesses contêineres (NÃO copiadas)
+  excluded-containers.txt  contêineres que ficaram de fora
+  manifest.txt             um volume por linha: origem dos dados, tamanho e resultado (inclusive os de fora)
+  volumes/NOME.tar         os arquivos de cada volume copiado
 
 Atenção: os volumes foram copiados com os contêineres em execução. Arquivos comuns voltam íntegros; banco de
 dados copiado em uso pode precisar de recuperação ao subir, ou não abrir. Sempre que houver, prefira o backup
@@ -223,9 +273,9 @@ EOF
 
 set -e
 
-# Backup vazio não é backup: se não há contêiner nem volume copiado, algo está errado com o Docker.
+# Backup vazio não é backup: se não há contêiner nem volume de build, algo está errado (Docker ou padrão de nomes).
 if [ "$N_CONTAINERS" -eq 0 ] && [ $((V_OK + V_CHANGED)) -eq 0 ]; then
-  MSG="cluster backup FAILED on $HOSTNAME: nenhum contêiner nem volume encontrado"
+  MSG="cluster backup FAILED on $HOSTNAME: nenhum contêiner nem volume de build encontrado ($N_EXCLUDED contêineres fora do padrão)"
   echo >&2 "ERROR: $MSG"
   report user.err "$MSG"
   exit 1
@@ -243,7 +293,7 @@ echo "All done! Backup file at: $BKP_PATH/$BKP_FOLDER.tar.gz"
 
 BKP_SIZE=$(stat -c %s "$BKP_PATH/$BKP_FOLDER.tar.gz" 2>/dev/null || echo 0)
 
-SUMMARY="$N_CONTAINERS contêineres, volumes: $V_OK ok, $V_CHANGED alterados durante a cópia, $V_SKIPPED ignorados, $V_FAILED com falha; $BKP_SIZE bytes"
+SUMMARY="$N_CONTAINERS contêineres de builds ($N_EXCLUDED fora do backup), volumes: $V_OK ok, $V_CHANGED alterados durante a cópia, $V_SKIPPED ignorados, $V_FAILED com falha, $V_EXCLUDED fora do backup; $BKP_SIZE bytes"
 
 echo "Result: $SUMMARY"
 
