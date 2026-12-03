@@ -183,11 +183,13 @@ s3_copy () {
 
       echo "S3 copy: sending '$S3C_NAME' to $S3C_TARGET ($S3C_CLASS)..."
 
+      # O rclone mostra o andamento a cada minuto e os erros; as chaves vão por variável de ambiente e não aparecem.
       # shellcheck disable=SC2086
       if ! s3_rclone copyto "$S3C_FILE" "$S3C_DEST" \
           --s3-chunk-size "${S3_CHUNK_SIZE:-64M}" --s3-upload-concurrency 4 \
           --retries 3 --low-level-retries 10 --contimeout 30s --timeout 5m \
-          ${S3_BWLIMIT:+--bwlimit "$S3_BWLIMIT"} > /dev/null 2>&1; then
+          --stats 1m --stats-one-line --stats-log-level NOTICE \
+          ${S3_BWLIMIT:+--bwlimit "$S3_BWLIMIT"}; then
         fail "$S3C_TARGET: o envio de '$S3C_NAME' falhou"
         S3C_RC=1
         continue
