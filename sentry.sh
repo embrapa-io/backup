@@ -11,6 +11,14 @@ set -e
 # Pasta deste repositório, resolvida antes de qualquer 'cd' (usada no envio ao S3, no fim).
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
 
+# Opções: --no-s3 faz só o backup local, sem o envio ao S3 (backup rápido antes de um deploy ou de uma atualização).
+for ARG in "$@"; do
+  case "$ARG" in
+    --no-s3) S3_SKIP=1 ;;
+    *) echo >&2 "WARNING: opção desconhecida '$ARG' ignorada (uso: $0 [--no-s3])" ;;
+  esac
+done
+
 # Backups contêm segredos (dumps de DB, .env, configs) — não podem ficar
 # world-readable. Restringe a permissão dos arquivos/pastas criados a seguir.
 umask 077

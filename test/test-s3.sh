@@ -139,6 +139,10 @@ write_env /w/badname.env ../core "$CORE_KEY" "$CORE_SECRET"
 OUT=$(copy /w/badname.env /w/io_test_2026-12-02_06-25-01.tar.gz)
 has "S3_SERVER com caminho é recusado" "$OUT" "S3_SERVER vazio ou inválido"
 
+OUT=$($C sh -c "SELF_DIR=/repo; export S3_ENV_FILE=/w/core.env; S3_SKIP=1; . /repo/lib/s3.sh; s3_copy /w/io_test_2026-12-02_06-25-01.tar.gz; echo rc=\$?" 2>&1)
+has "--no-s3: nada é enviado, mesmo com destino configurado" "$OUT" "skipped by --no-s3"
+check "--no-s3: o arquivo não foi ao bucket" "$(exists yearly/core.embrapa.io/io_test_2026-12-02_06-25-01.tar.gz)" "não"
+
 echo "== Classe de cada arquivo"
 for PAIR in 2026-12-02:yearly 2026-12-03:daily 2026-12-07:weekly 2026-12-08:daily 2027-01-01:yearly \
             2027-01-02:daily 2027-01-04:weekly 2027-02-01:monthly 2027-02-02:daily; do

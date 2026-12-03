@@ -16,6 +16,7 @@
 # Uso, no fim de um script de backup (POSIX sh), com SELF_DIR = pasta deste repositório:
 #   . "$SELF_DIR/lib/s3.sh"
 #   s3_copy "$BKP_PATH/$BKP_FOLDER.tar.gz" || true
+# Com S3_SKIP=1 (opção --no-s3 dos scripts), nada é enviado.
 #
 # Configuração: .env na raiz do repositório (modelo em .env.example), do mesmo dono do processo e com modo 600.
 
@@ -91,6 +92,11 @@ s3_copy () {
   S3C_FILE="$1"
   S3C_ENV="${S3_ENV_FILE:-${SELF_DIR:-.}/.env}"
   S3C_HOST=$(hostname)
+
+  if [ "${S3_SKIP:-0}" = "1" ]; then
+    echo "S3 copy: skipped by --no-s3 (local backup only)."
+    return 0
+  fi
 
   if [ ! -f "$S3C_ENV" ]; then
     echo "S3 copy: not configured ('$S3C_ENV' not found), skipping."

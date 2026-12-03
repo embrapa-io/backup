@@ -20,6 +20,9 @@ Todos os scripts enviam o arquivo do dia aos destinos S3 do `.env` deste reposit
 - **Um destino com chave:** o envio vai para ele.
 - **Dois ou mais:** um depois do outro, na ordem de `S3_TARGETS`. A falha de um não impede o seguinte.
 
+- **Só o backup local, mesmo com destinos configurados:** `sh core.sh --no-s3`. Serve para o backup rápido antes de
+  um deploy ou de uma atualização; o envio fica para a execução agendada.
+
 - **Quem envia:** o próprio script, com o `rclone` do sistema. Não há contêiner.
 - **Onde fica:** `<bucket>/<classe>/<servidor>/<arquivo>`, com o nome completo do servidor (`git.embrapa.io`).
 - **Classe:** o primeiro backup do ano vai para `yearly`, o primeiro do mês para `monthly`, o primeiro da semana ISO
