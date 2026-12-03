@@ -162,6 +162,19 @@ echo "== Envio em partes (12 MB, partes de 5 MB)"
 make io_test_2027-02-03_06-25-01.tar.gz 12582912
 OUT=$(copy /w/core.env /w/io_test_2027-02-03_06-25-01.tar.gz)
 has "arquivo em partes: OK com o tamanho conferido" "$OUT" "12582912 bytes"
+has "padrão de 4 conexões" "$OUT" "parts of 5M, 4 connections"
+
+echo "== Conexões em paralelo (S3_UPLOAD_CONCURRENCY)"
+write_env /w/conc.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" "S3_UPLOAD_CONCURRENCY=16"
+make io_test_2027-02-04_06-25-01.tar.gz 31457280
+OUT=$(copy /w/conc.env /w/io_test_2027-02-04_06-25-01.tar.gz)
+has "16 conexões: usadas no envio" "$OUT" "parts of 5M, 16 connections"
+has "16 conexões: OK com o tamanho conferido" "$OUT" "31457280 bytes"
+write_env /w/conc.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" "S3_UPLOAD_CONCURRENCY=muitas"
+make io_test_2027-02-05_06-25-01.tar.gz
+OUT=$(copy /w/conc.env /w/io_test_2027-02-05_06-25-01.tar.gz)
+has "valor inválido: avisa e usa 4" "$OUT" "inválido (use de 1 a 99); usando 4"
+has "valor inválido: o envio acontece" "$OUT" "s3 copy OK"
 
 echo "== Dois destinos, um deles com a chave errada"
 write_env /w/two.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" \

@@ -131,6 +131,16 @@ s3_copy () {
     S3C_DATE=$(s3_name_date "$S3C_NAME")
     [ -n "$S3C_DATE" ] || S3C_DATE=$(date +%Y-%m-%d)
 
+    # Conexões em paralelo no envio em partes. Mais conexões compensam um enlace com perda de pacotes, ao custo de
+    # memória (conexões x tamanho da parte).
+    S3C_CONC="${S3_UPLOAD_CONCURRENCY:-4}"
+    case "$S3C_CONC" in
+      ''|*[!0-9]*|0*|???*)
+        echo >&2 "WARNING: S3_UPLOAD_CONCURRENCY='$S3C_CONC' inválido (use de 1 a 99); usando 4."
+        S3C_CONC=4
+        ;;
+    esac
+
     S3C_RC=0
     S3C_USED=0
 
@@ -181,12 +191,14 @@ s3_copy () {
       S3C_DEST="IOS3:$S3C_BUCKET/$S3C_CLASS/$S3_SERVER/$S3C_NAME"
       S3C_START=$(date +%s)
 
-      echo "S3 copy: sending '$S3C_NAME' to $S3C_TARGET ($S3C_CLASS)..."
+      echo "S3 copy: sending '$S3C_NAME' to $S3C_TARGET ($S3C_CLASS, parts of ${S3_CHUNK_SIZE:-64M}, $S3C_CONC connections)..."
 
       # O rclone mostra o andamento a cada minuto e os erros; as chaves vão por variável de ambiente e não aparecem.
+      # Arquivo maior que uma parte vai em partes, com S3C_CONC conexões em paralelo.
       # shellcheck disable=SC2086
       if ! s3_rclone copyto "$S3C_FILE" "$S3C_DEST" \
-          --s3-chunk-size "${S3_CHUNK_SIZE:-64M}" --s3-upload-concurrency 4 \
+          --s3-chunk-size "${S3_CHUNK_SIZE:-64M}" --s3-upload-cutoff "${S3_CHUNK_SIZE:-64M}" \
+          --s3-upload-concurrency "$S3C_CONC" \
           --retries 3 --low-level-retries 10 --contimeout 30s --timeout 5m \
           --stats 1m --stats-one-line --stats-log-level NOTICE \
           ${S3_BWLIMIT:+--bwlimit "$S3_BWLIMIT"}; then

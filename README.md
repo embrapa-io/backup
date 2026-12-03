@@ -86,6 +86,11 @@ cd /root/embrapa.io/backup && git pull
 cp .env.example .env && chmod 600 .env    # preencher S3_SERVER (nome completo do servidor) e as chaves dos destinos que for usar
 ```
 
+Arquivo maior que uma parte (`S3_CHUNK_SIZE`, 64 MB por padrão) vai em partes, com `S3_UPLOAD_CONCURRENCY` conexões em
+paralelo (4 por padrão). Em enlace com perda de pacotes, mais conexões aumentam a velocidade; a memória usada é o
+número de conexões vezes o tamanho da parte, então suba um e desça o outro (`S3_UPLOAD_CONCURRENCY=16` com
+`S3_CHUNK_SIZE=16M` usa 256 MB).
+
 O script recusa um `.env` que não seja do próprio usuário ou que outros possam ler. Para conferir sem esperar o
 agendamento, rode o script do servidor e veja a linha `s3 copy OK` de cada destino:
 
