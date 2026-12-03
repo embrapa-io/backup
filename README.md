@@ -14,8 +14,11 @@ domingos.
 
 ## Cópia para fora do servidor (S3)
 
-`core.sh`, `gitlab.sh`, `matomo.sh` e `sentry.sh` enviam o arquivo do dia aos destinos S3 do `.env` deste repositório,
-pelo `lib/s3.sh`. Sem o `.env`, fazem só o backup local. O `cluster.sh` ainda não envia.
+Todos os scripts enviam o arquivo do dia aos destinos S3 do `.env` deste repositório, pelo `lib/s3.sh`.
+
+- **Nenhum destino configurado** (sem `.env`, ou `.env` sem chave): fazem só o backup local.
+- **Um destino com chave:** o envio vai para ele.
+- **Dois ou mais:** um depois do outro, na ordem de `S3_TARGETS`. A falha de um não impede o seguinte.
 
 - **Quem envia:** o próprio script, com o `rclone` do sistema. Não há contêiner.
 - **Onde fica:** `<bucket>/<classe>/<servidor>/<arquivo>`.
@@ -52,6 +55,11 @@ mc ilm rule add --prefix "yearly/"  --expire-days 740 --noncurrent-expire-days 3
 mc ilm rule add --expire-delete-marker silo/platform
 ```
 
+Pelo console, o equivalente às duas primeiras linhas é criar o bucket com **Versioning**, **Object Locking** e
+**Retention** ligados, modo **Governance**, validade de 14 dias. Sem a retenção padrão, a trava existe no bucket,
+mas nenhum arquivo nasce travado. As regras de expiração são mais simples pelo `mc`: no console, cada classe pede
+duas regras (versão corrente e versões antigas).
+
 O bucket é próprio (`platform`), separado do bucket das aplicações, porque o serviço de inicialização do Silo regrava
 as regras de expiração do bucket dele.
 
@@ -72,7 +80,7 @@ mc admin policy attach silo platform-gitlab --user <chave>
 ```sh
 apt install rclone
 cd /root/embrapa.io/backup && git pull
-cp .env.example .env && chmod 600 .env    # preencher S3_SERVER e as chaves dos dois destinos
+cp .env.example .env && chmod 600 .env    # preencher S3_SERVER e as chaves dos destinos que for usar
 ```
 
 O script recusa um `.env` que não seja do próprio usuário ou que outros possam ler. Para conferir sem esperar o

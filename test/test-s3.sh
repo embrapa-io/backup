@@ -122,6 +122,19 @@ has ".env legível por outros é recusado" "$OUT" "com modo 644"
 check ".env recusado: nada foi enviado" "$(exists yearly/core/io_test_2026-12-02_06-25-01.tar.gz)" "não"
 $C chmod 600 /w/core.env
 
+$C sh -c "cp /repo/.env.example /w/blank.env && chmod 600 /w/blank.env"
+OUT=$(copy /w/blank.env /w/io_test_2026-12-02_06-25-01.tar.gz)
+has ".env sem nenhuma chave: nada é enviado" "$OUT" "no target configured"
+has ".env sem nenhuma chave: não é erro" "$OUT" "rc=0"
+
+write_env /w/one.env core "$CORE_KEY" "$CORE_SECRET" \
+  "S3_CNPGC_ENDPOINT=http://s3t-silo:9000 S3_CNPGC_BUCKET=platform S3_CNPGC_ACCESS_KEY= S3_CNPGC_SECRET_KEY=" "SEDE CNPGC"
+make io_one_2025-06-10_06-25-01.tar.gz
+OUT=$(copy /w/one.env /w/io_one_2025-06-10_06-25-01.tar.gz)
+has "um destino com chave e outro sem: envia ao configurado" "$OUT" "to SEDE ("
+has "um destino com chave e outro sem: o outro fica de fora" "$OUT" "target CNPGC not configured"
+has "um destino com chave e outro sem: não é erro" "$OUT" "rc=0"
+
 echo "== Classe de cada arquivo"
 for PAIR in 2026-12-02:yearly 2026-12-03:daily 2026-12-07:weekly 2026-12-08:daily 2027-01-01:yearly \
             2027-01-02:daily 2027-01-04:weekly 2027-02-01:monthly 2027-02-02:daily; do

@@ -7,7 +7,9 @@
 #            classe é yearly, monthly, weekly ou daily: o primeiro backup do ano, do mês e da semana ISO sobe de
 #            classe; os demais são daily. Quem apaga é o próprio S3, por regra de expiração de cada classe.
 # O que NÃO faz: não apaga nada no bucket (a chave do servidor nem tem essa permissão), não interrompe o backup
-#            local se o envio falhar e não faz nada se o .env não existir.
+#            local se o envio falhar e não faz nada se o .env não existir ou não tiver destino com chave.
+# Destinos: nenhum configurado, nada é enviado; um, vai para ele; dois ou mais, um depois do outro, na ordem de
+#            S3_TARGETS, e a falha de um não impede o seguinte.
 # Resultado: uma linha por destino no journal, etiqueta 'io-backup' ("s3 copy OK|FAILED on <host>: ..."), de onde
 #            o Grafana lê para alertar.
 #
@@ -119,28 +121,12 @@ s3_copy () {
     # shellcheck disable=SC1090
     . "$S3C_ENV"
 
-    case "${S3_SERVER:-}" in
-      ''|*[!a-z0-9-]*) fail "S3_SERVER vazio ou inválido (use minúsculas, dígitos e hífen)"; exit 1 ;;
-    esac
-    if [ -z "${S3_TARGETS:-}" ]; then
-      fail "S3_TARGETS vazio"
-      exit 1
-    fi
-    if ! command -v rclone > /dev/null 2>&1; then
-      fail "o comando 'rclone' não está instalado"
-      exit 1
-    fi
-    if [ ! -s "$S3C_FILE" ]; then
-      fail "arquivo '$S3C_FILE' ausente ou vazio"
-      exit 1
-    fi
-
     S3C_NAME=$(basename "$S3C_FILE")
-    S3C_SIZE=$(stat -c '%s' "$S3C_FILE")
     S3C_DATE=$(s3_name_date "$S3C_NAME")
     [ -n "$S3C_DATE" ] || S3C_DATE=$(date +%Y-%m-%d)
 
     S3C_RC=0
+    S3C_USED=0
 
     for S3C_TARGET in $S3_TARGETS; do
       case "$S3C_TARGET" in
@@ -153,6 +139,11 @@ s3_copy () {
       eval "S3C_ACCESS=\${S3_${S3C_TARGET}_ACCESS_KEY:-}"
       eval "S3C_SECRET=\${S3_${S3C_TARGET}_SECRET_KEY:-}"
 
+      # Destino sem chave nem segredo não está configurado: fica de fora, sem erro.
+      if [ -z "$S3C_ACCESS" ] && [ -z "$S3C_SECRET" ]; then
+        echo "S3 copy: target $S3C_TARGET not configured, skipping."
+        continue
+      fi
       if [ -z "$S3C_ENDPOINT" ] || [ -z "$S3C_BUCKET" ] || [ -z "$S3C_ACCESS" ] || [ -z "$S3C_SECRET" ]; then
         fail "$S3C_TARGET: faltam variáveis S3_${S3C_TARGET}_* no .env"
         S3C_RC=1
@@ -161,6 +152,23 @@ s3_copy () {
       case "$S3C_BUCKET" in
         *[!a-z0-9.-]*) fail "$S3C_TARGET: nome de bucket inválido"; S3C_RC=1; continue ;;
       esac
+
+      # A partir daqui há ao menos um destino configurado: o resto da configuração passa a ser obrigatório.
+      if [ "$S3C_USED" -eq 0 ]; then
+        S3C_USED=1
+        case "${S3_SERVER:-}" in
+          ''|*[!a-z0-9-]*) fail "S3_SERVER vazio ou inválido (use minúsculas, dígitos e hífen)"; exit 1 ;;
+        esac
+        if ! command -v rclone > /dev/null 2>&1; then
+          fail "o comando 'rclone' não está instalado"
+          exit 1
+        fi
+        if [ ! -s "$S3C_FILE" ]; then
+          fail "arquivo '$S3C_FILE' ausente ou vazio"
+          exit 1
+        fi
+        S3C_SIZE=$(stat -c '%s' "$S3C_FILE")
+      fi
 
       S3C_CLASS=$(s3_class "$S3C_DATE")
       S3C_DEST="IOS3:$S3C_BUCKET/$S3C_CLASS/$S3_SERVER/$S3C_NAME"
@@ -189,6 +197,10 @@ s3_copy () {
       echo "$S3C_MSG"
       s3_report user.info "$S3C_MSG"
     done
+
+    if [ "$S3C_USED" -eq 0 ] && [ "$S3C_RC" -eq 0 ]; then
+      echo "S3 copy: no target configured in '$S3C_ENV', skipping."
+    fi
 
     exit "$S3C_RC"
   )
