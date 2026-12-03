@@ -157,7 +157,7 @@ s3_copy () {
       if [ "$S3C_USED" -eq 0 ]; then
         S3C_USED=1
         case "${S3_SERVER:-}" in
-          ''|*[!a-z0-9-]*) fail "S3_SERVER vazio ou inválido (use minúsculas, dígitos e hífen)"; exit 1 ;;
+          ''|*[!a-z0-9.-]*|.*|*.|*..*) fail "S3_SERVER vazio ou inválido (use o nome do servidor, como core.embrapa.io)"; exit 1 ;;
         esac
         if ! command -v rclone > /dev/null 2>&1; then
           fail "o comando 'rclone' não está instalado"

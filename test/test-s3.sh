@@ -99,15 +99,15 @@ $M ilm rule add --prefix "yearly/" --expire-days 740 --noncurrent-expire-days 30
 $M ilm rule add --expire-delete-marker silo/platform > /dev/null
 check "cinco regras de expiração no bucket" "$($M ilm rule ls --json silo/platform 2> /dev/null | grep -o '"ID"' | wc -l | tr -d ' ')" "5"
 
-for S in core gitlab; do
+for S in core.embrapa.io git.embrapa.io; do
   sed -e "s/BUCKET/platform/g" -e "s/SERVER/$S/g" "$HERE/s3/policy.json" \
     | docker exec -i s3t-silo sh -c "cat > /tmp/$S.json"
-  $M admin policy create silo "platform-$S" "/tmp/$S.json" > /dev/null
+  $M admin policy create silo "platform-${S%%.*}" "/tmp/$S.json" > /dev/null
 done
 $M admin user add silo "$CORE_KEY" "$CORE_SECRET" > /dev/null
 $M admin user add silo "$GIT_KEY" "$GIT_SECRET" > /dev/null
 $M admin policy attach silo platform-core --user "$CORE_KEY" > /dev/null
-$M admin policy attach silo platform-gitlab --user "$GIT_KEY" > /dev/null
+$M admin policy attach silo platform-git --user "$GIT_KEY" > /dev/null
 
 echo "== Sem configuração e configuração insegura"
 make io_test_2026-12-02_06-25-01.tar.gz
@@ -115,11 +115,11 @@ OUT=$(copy /w/none.env /w/io_test_2026-12-02_06-25-01.tar.gz)
 has "sem .env: nada é enviado" "$OUT" "not configured"
 has "sem .env: não é erro" "$OUT" "rc=0"
 
-write_env /w/core.env core "$CORE_KEY" "$CORE_SECRET"
+write_env /w/core.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET"
 $C chmod 644 /w/core.env
 OUT=$(copy /w/core.env /w/io_test_2026-12-02_06-25-01.tar.gz)
 has ".env legível por outros é recusado" "$OUT" "com modo 644"
-check ".env recusado: nada foi enviado" "$(exists yearly/core/io_test_2026-12-02_06-25-01.tar.gz)" "não"
+check ".env recusado: nada foi enviado" "$(exists yearly/core.embrapa.io/io_test_2026-12-02_06-25-01.tar.gz)" "não"
 $C chmod 600 /w/core.env
 
 $C sh -c "cp /repo/.env.example /w/blank.env && chmod 600 /w/blank.env"
@@ -127,13 +127,17 @@ OUT=$(copy /w/blank.env /w/io_test_2026-12-02_06-25-01.tar.gz)
 has ".env sem nenhuma chave: nada é enviado" "$OUT" "no target configured"
 has ".env sem nenhuma chave: não é erro" "$OUT" "rc=0"
 
-write_env /w/one.env core "$CORE_KEY" "$CORE_SECRET" \
+write_env /w/one.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" \
   "S3_CNPGC_ENDPOINT=http://s3t-silo:9000 S3_CNPGC_BUCKET=platform S3_CNPGC_ACCESS_KEY= S3_CNPGC_SECRET_KEY=" "SEDE CNPGC"
 make io_one_2025-06-10_06-25-01.tar.gz
 OUT=$(copy /w/one.env /w/io_one_2025-06-10_06-25-01.tar.gz)
 has "um destino com chave e outro sem: envia ao configurado" "$OUT" "to SEDE ("
 has "um destino com chave e outro sem: o outro fica de fora" "$OUT" "target CNPGC not configured"
 has "um destino com chave e outro sem: não é erro" "$OUT" "rc=0"
+
+write_env /w/badname.env ../core "$CORE_KEY" "$CORE_SECRET"
+OUT=$(copy /w/badname.env /w/io_test_2026-12-02_06-25-01.tar.gz)
+has "S3_SERVER com caminho é recusado" "$OUT" "S3_SERVER vazio ou inválido"
 
 echo "== Classe de cada arquivo"
 for PAIR in 2026-12-02:yearly 2026-12-03:daily 2026-12-07:weekly 2026-12-08:daily 2027-01-01:yearly \
@@ -143,7 +147,7 @@ for PAIR in 2026-12-02:yearly 2026-12-03:daily 2026-12-07:weekly 2026-12-08:dail
   make "$F"
   OUT=$(copy /w/core.env "/w/$F")
   has "$D: envio registrado como OK" "$OUT" "s3 copy OK on"
-  check "$D vai para $K" "$(exists "$K/core/$F")" "sim"
+  check "$D vai para $K" "$(exists "$K/core.embrapa.io/$F")" "sim"
 done
 
 echo "== Classe pelo calendário quando a listagem falha"
@@ -156,7 +160,7 @@ OUT=$(copy /w/core.env /w/io_test_2027-02-03_06-25-01.tar.gz)
 has "arquivo em partes: OK com o tamanho conferido" "$OUT" "12582912 bytes"
 
 echo "== Dois destinos, um deles com a chave errada"
-write_env /w/two.env core "$CORE_KEY" "$CORE_SECRET" \
+write_env /w/two.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" \
   "S3_BAD_ENDPOINT=http://s3t-silo:9000 S3_BAD_BUCKET=platform S3_BAD_ACCESS_KEY=$CORE_KEY S3_BAD_SECRET_KEY=errada" "BAD SEDE"
 make io_test_2027-02-04_06-25-01.tar.gz
 OUT=$(copy /w/two.env /w/io_test_2027-02-04_06-25-01.tar.gz)
@@ -166,23 +170,23 @@ has "o resultado geral é erro" "$OUT" "rc=1"
 
 echo "== O que a chave do servidor não pode"
 R="env RCLONE_CONFIG=/dev/null RCLONE_CONFIG_T_TYPE=s3 RCLONE_CONFIG_T_PROVIDER=Other RCLONE_CONFIG_T_ENDPOINT=http://s3t-silo:9000 RCLONE_CONFIG_T_REGION=us-east-1 RCLONE_CONFIG_T_ACCESS_KEY_ID=$CORE_KEY RCLONE_CONFIG_T_SECRET_ACCESS_KEY=$CORE_SECRET RCLONE_S3_NO_CHECK_BUCKET=true rclone"
-$C sh -c "$R deletefile T:platform/yearly/core/io_test_2026-12-02_06-25-01.tar.gz" > /dev/null 2>&1
-check "apagar com a chave do servidor: recusado" "$(exists yearly/core/io_test_2026-12-02_06-25-01.tar.gz)" "sim"
+$C sh -c "$R deletefile T:platform/yearly/core.embrapa.io/io_test_2026-12-02_06-25-01.tar.gz" > /dev/null 2>&1
+check "apagar com a chave do servidor: recusado" "$(exists yearly/core.embrapa.io/io_test_2026-12-02_06-25-01.tar.gz)" "sim"
 
-write_env /w/gitlab.env gitlab "$GIT_KEY" "$GIT_SECRET"
+write_env /w/gitlab.env git.embrapa.io "$GIT_KEY" "$GIT_SECRET"
 make io_gitlab_2026-12-02_06-25-01.tar.gz
 OUT=$(copy /w/gitlab.env /w/io_gitlab_2026-12-02_06-25-01.tar.gz)
 has "outro servidor envia com a própria chave" "$OUT" "s3 copy OK on"
-if $C sh -c "$R cat T:platform/yearly/gitlab/io_gitlab_2026-12-02_06-25-01.tar.gz" > /dev/null 2>&1; then X=leu; else X=recusado; fi
+if $C sh -c "$R cat T:platform/yearly/git.embrapa.io/io_gitlab_2026-12-02_06-25-01.tar.gz" > /dev/null 2>&1; then X=leu; else X=recusado; fi
 check "ler o prefixo de outro servidor: recusado" "$X" "recusado"
-if $C sh -c "$R lsf T:platform/yearly/gitlab/" > /dev/null 2>&1; then X=listou; else X=recusado; fi
+if $C sh -c "$R lsf T:platform/yearly/git.embrapa.io/" > /dev/null 2>&1; then X=listou; else X=recusado; fi
 check "listar o prefixo de outro servidor: recusado" "$X" "recusado"
-$C sh -c "head -c 64 /dev/urandom > /w/x; $R copyto /w/x T:platform/yearly/gitlab/x" > /dev/null 2>&1
-check "gravar no prefixo de outro servidor: recusado" "$(exists yearly/gitlab/x)" "não"
+$C sh -c "head -c 64 /dev/urandom > /w/x; $R copyto /w/x T:platform/yearly/git.embrapa.io/x" > /dev/null 2>&1
+check "gravar no prefixo de outro servidor: recusado" "$(exists yearly/git.embrapa.io/x)" "não"
 
 echo "== Trava: nem o administrador apaga a versão"
-$M rm --versions --force silo/platform/yearly/core/io_test_2026-12-02_06-25-01.tar.gz > /dev/null 2>&1
-VERS=$($M ls --versions silo/platform/yearly/core/ 2> /dev/null | grep "io_test_2026-12-02_06-25-01.tar.gz" | grep -c "PUT" | tr -d ' ')
+$M rm --versions --force silo/platform/yearly/core.embrapa.io/io_test_2026-12-02_06-25-01.tar.gz > /dev/null 2>&1
+VERS=$($M ls --versions silo/platform/yearly/core.embrapa.io/ 2> /dev/null | grep "io_test_2026-12-02_06-25-01.tar.gz" | grep -c "PUT" | tr -d ' ')
 check "a versão travada continua no bucket" "$([ "$VERS" -ge 1 ] && echo sim || echo não)" "sim"
 
 echo

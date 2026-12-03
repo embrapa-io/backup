@@ -21,7 +21,7 @@ Todos os scripts enviam o arquivo do dia aos destinos S3 do `.env` deste reposit
 - **Dois ou mais:** um depois do outro, na ordem de `S3_TARGETS`. A falha de um não impede o seguinte.
 
 - **Quem envia:** o próprio script, com o `rclone` do sistema. Não há contêiner.
-- **Onde fica:** `<bucket>/<classe>/<servidor>/<arquivo>`.
+- **Onde fica:** `<bucket>/<classe>/<servidor>/<arquivo>`, com o nome completo do servidor (`git.embrapa.io`).
 - **Classe:** o primeiro backup do ano vai para `yearly`, o primeiro do mês para `monthly`, o primeiro da semana ISO
   para `weekly` e os demais para `daily`. Cada arquivo sobe uma vez só.
 - **Quem apaga:** o próprio S3, pela regra de expiração de cada classe. O script nunca apaga, e a chave do servidor
@@ -69,10 +69,10 @@ A política de `s3/policy.json` deixa o servidor listar, ler e gravar só no pr�
 trava e não enxerga os outros servidores. Troque `BUCKET` e `SERVER` e crie a política e o usuário:
 
 ```sh
-sed -e 's/BUCKET/platform/g' -e 's/SERVER/gitlab/g' s3/policy.json > /tmp/platform-gitlab.json
-mc admin policy create silo platform-gitlab /tmp/platform-gitlab.json
+sed -e 's/BUCKET/platform/g' -e 's/SERVER/git.embrapa.io/g' s3/policy.json > /tmp/platform-git.json
+mc admin policy create silo platform-git /tmp/platform-git.json
 mc admin user add silo            # pede a chave e o segredo, sem deixá-los no histórico
-mc admin policy attach silo platform-gitlab --user <chave>
+mc admin policy attach silo platform-git --user <chave>
 ```
 
 ### 3. Em cada servidor
@@ -80,7 +80,7 @@ mc admin policy attach silo platform-gitlab --user <chave>
 ```sh
 apt install rclone
 cd /root/embrapa.io/backup && git pull
-cp .env.example .env && chmod 600 .env    # preencher S3_SERVER e as chaves dos destinos que for usar
+cp .env.example .env && chmod 600 .env    # preencher S3_SERVER (nome completo do servidor) e as chaves dos destinos que for usar
 ```
 
 O script recusa um `.env` que não seja do próprio usuário ou que outros possam ler. Para conferir sem esperar o
@@ -96,8 +96,8 @@ journalctl -t io-backup --since today
 Com uma chave que leia o prefixo (a do próprio servidor serve):
 
 ```sh
-rclone lsf  remoto:platform/daily/gitlab/
-rclone copy remoto:platform/daily/gitlab/io_gitlab_AAAA-MM-DD_HH-MM-SS.tar.gz /var/opt/embrapa.io/backup/
+rclone lsf  remoto:platform/daily/git.embrapa.io/
+rclone copy remoto:platform/daily/git.embrapa.io/io_gitlab_AAAA-MM-DD_HH-MM-SS.tar.gz /var/opt/embrapa.io/backup/
 ```
 
 ## Testes
