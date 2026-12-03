@@ -128,7 +128,8 @@ s3_copy () {
     S3C_RC=0
     S3C_USED=0
 
-    for S3C_TARGET in $S3_TARGETS; do
+    # Destinos separados por vírgula (espaço também é aceito).
+    for S3C_TARGET in $(printf '%s' "${S3_TARGETS:-}" | tr ',' ' '); do
       case "$S3C_TARGET" in
         *[!A-Z0-9_]*) fail "destino '$S3C_TARGET' inválido em S3_TARGETS (use maiúsculas, dígitos e _)"; S3C_RC=1; continue ;;
       esac

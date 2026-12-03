@@ -57,7 +57,7 @@ exists () {   # exists "classe/servidor/arquivo" → sim|não
 }
 
 write_env () {   # write_env ARQUIVO SERVIDOR CHAVE SEGREDO [destinos extras já no formato do .env]
-  printf '%s\n' "S3_SERVER=$2" "S3_TARGETS=\"${6:-SEDE}\"" \
+  printf '%s\n' "S3_SERVER=$2" "S3_TARGETS=${6:-SEDE}" \
     "S3_SEDE_ENDPOINT=http://s3t-silo:9000" "S3_SEDE_BUCKET=platform" \
     "S3_SEDE_ACCESS_KEY=$3" "S3_SEDE_SECRET_KEY=$4" "S3_CHUNK_SIZE=5M" ${5:-} \
     | docker exec -i s3t-client sh -c "umask 077; cat > $1"
@@ -128,7 +128,7 @@ has ".env sem nenhuma chave: nada é enviado" "$OUT" "no target configured"
 has ".env sem nenhuma chave: não é erro" "$OUT" "rc=0"
 
 write_env /w/one.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" \
-  "S3_CNPGC_ENDPOINT=http://s3t-silo:9000 S3_CNPGC_BUCKET=platform S3_CNPGC_ACCESS_KEY= S3_CNPGC_SECRET_KEY=" "SEDE CNPGC"
+  "S3_CNPGC_ENDPOINT=http://s3t-silo:9000 S3_CNPGC_BUCKET=platform S3_CNPGC_ACCESS_KEY= S3_CNPGC_SECRET_KEY=" "SEDE,CNPGC"
 make io_one_2025-06-10_06-25-01.tar.gz
 OUT=$(copy /w/one.env /w/io_one_2025-06-10_06-25-01.tar.gz)
 has "um destino com chave e outro sem: envia ao configurado" "$OUT" "to SEDE ("
@@ -161,7 +161,7 @@ has "arquivo em partes: OK com o tamanho conferido" "$OUT" "12582912 bytes"
 
 echo "== Dois destinos, um deles com a chave errada"
 write_env /w/two.env core.embrapa.io "$CORE_KEY" "$CORE_SECRET" \
-  "S3_BAD_ENDPOINT=http://s3t-silo:9000 S3_BAD_BUCKET=platform S3_BAD_ACCESS_KEY=$CORE_KEY S3_BAD_SECRET_KEY=errada" "BAD SEDE"
+  "S3_BAD_ENDPOINT=http://s3t-silo:9000 S3_BAD_BUCKET=platform S3_BAD_ACCESS_KEY=$CORE_KEY S3_BAD_SECRET_KEY=errada" "BAD,SEDE"
 make io_test_2027-02-04_06-25-01.tar.gz
 OUT=$(copy /w/two.env /w/io_test_2027-02-04_06-25-01.tar.gz)
 has "destino com chave errada: FAILED" "$OUT" "s3 copy FAILED on"
