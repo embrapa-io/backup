@@ -107,28 +107,6 @@ rm $IO_PATH/.embrapa/backup/*.tar.gz
 
 cp $IO_PATH/.env* $BKP_PATH/$BKP_FOLDER/backend/
 
-if type docker-backup > /dev/null 2>&1; then
-    set +e
-
-    echo "Starting Docker backup process with 'docker-backup' to all containers..."
-
-    mkdir -p $BKP_PATH/$BKP_FOLDER/docker
-
-    cd $BKP_PATH/$BKP_FOLDER/docker
-
-    docker-backup backup --all --stopped --tar --verbose
-    DOCKER_BACKUP_RC=$?
-
-    set -e
-
-    # Avisa (sem abortar) se o docker-backup falhou.
-    if [ "$DOCKER_BACKUP_RC" -ne 0 ]; then
-      echo >&2 "WARNING: 'docker-backup' saiu com código $DOCKER_BACKUP_RC — o backup pode estar incompleto!"
-    fi
-else
-    echo "Command 'docker-backup' not found! See: https://github.com/muesli/docker-backup"
-fi
-
 echo "Compressing backup folder..."
 
 cd /tmp
